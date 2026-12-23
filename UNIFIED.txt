@@ -1,0 +1,1527 @@
+--============================================================
+-- UNIFIED VOID HUB V5
+-- Dungeon + Boss Rush + Bounty
+-- Shadow TP-Lock + World Mobs
+-- Void Portal + Nihil Dealer Sniper
+-- Hourly Discord Stats / Inventory Report
+-- Shared Auto M1 + Auto Skills
+--============================================================
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local remotes = ReplicatedStorage:WaitForChild("Events"):WaitForChild("Remotes")
+
+--============================================================
+-- WEBHOOK
+--============================================================
+
+local WEBHOOK = "YOUR_NEW_WEBHOOK_URL"
+
+local requestFn =
+    (syn and syn.request)
+    or (http and http.request)
+    or (fluxus and fluxus.request)
+    or request
+    or http_request
+
+local function sendDiscord(title, description, color)
+    if not requestFn or WEBHOOK == "" or WEBHOOK == "YOUR_NEW_WEBHOOK_URL" then
+        return false
+    end
+
+    local payload = {
+        embeds = {{
+            title = title,
+            description = description,
+            color = color or 3447003,
+            footer = {
+                text = "Unified Void Hub | " .. tostring(game.JobId)
+            },
+            timestamp = DateTime.now():ToIsoDate()
+        }}
+    }
+
+    local ok, err = pcall(function()
+        requestFn({
+            Url = WEBHOOK,
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json"
+            },
+            Body = HttpService:JSONEncode(payload)
+        })
+    end)
+
+    if not ok then
+        warn("[Void Hub] Discord error:", err)
+    end
+
+    return ok
+end
+
+--============================================================
+-- REMOTES
+--============================================================
+
+local dungeonRequest = remotes:WaitForChild("DungeonRequest")
+local dungeonRemote = remotes:WaitForChild("Dungeon")
+local bossRushRequest = remotes:WaitForChild("BossRushRequest")
+local bountyRequest = remotes:WaitForChild("BountyRequest")
+
+local voidPortal = remotes:FindFirstChild("VoidPortal")
+local voidDealerRequest = remotes:FindFirstChild("VoidDealerRequest")
+
+--============================================================
+-- EXECUTOR SETTINGS
+--============================================================
+
+local env = _G
+
+pcall(function()
+    if type(getgenv) == "function" then
+        env = getgenv()
+    end
+end)
+
+if env.UnifiedVoidHubRunning then
+    pcall(function()
+        env.UnifiedVoidHubRunning = false
+    end)
+end
+
+env.UnifiedVoidHubRunning = true
+env.UnifiedFarmSettings = env.UnifiedFarmSettings or {}
+
+local settings = env.UnifiedFarmSettings
+
+--============================================================
+-- SHARED STATE
+--============================================================
+
+local running = false
+local activeMode = nil
+local selectedMode = "Dungeon"
+
+local autoM1 = settings.autoM1 == true
+local autoSkills = settings.autoSkills == true
+
+local autoDungeonCraft = settings.autoDungeonCraft ~= false
+local autoRushCraft = settings.autoRushCraft ~= false
+
+local targetFloor = 2
+
+local currentQuestId = nil
+local currentDestination = nil
+local currentBountyKey = nil
+local currentBountyMobName = nil
+
+local shadowEnabled = false
+local shadowMode = "World Mobs"
+local shadowRunning = false
+local shadowTarget = nil
+
+local shadowDistance = 5
+local searchRange = 150
+
+local portalEnabled = true
+local dealerEnabled = true
+local hourlyReportEnabled = true
+
+local claimAttempted = {}
+
+local function alive()
+    return env.UnifiedVoidHubRunning == true
+end
+
+--============================================================
+-- BOUNTY DESTINATIONS / MOB NAMES
+--============================================================
+
+local bountyDestinations = {
+    Bandit = Vector3.new(-219.996155, 10.5975924, -123.469444),
+    Pirate = Vector3.new(434.428101, 20.280426, 1647.32837),
+    Caveman = Vector3.new(-1379.21204, 22.7282333, -126.540474),
+    DesertStatue = Vector3.new(1031.02966, 12.9611492, -1268.67285),
+    IceKnight = Vector3.new(-338.921112, 100.025681, -1463.33228),
+    FallenAngel = Vector3.new(2525.60767, 367.672058, 75.1623154),
+    Titan = Vector3.new(-1338.01318, 14.9889717, 1528.93787),
+    Redmane = Vector3.new(-2957.98657, 9.18573761, 1067.79602),
+}
+
+local bountyMobNames = {
+    Bandit = "Bandit",
+    Pirate = "Pirate",
+    Caveman = "Caveman",
+    DesertStatue = "Desert Statue",
+    IceKnight = "Ice Knight",
+    FallenAngel = "Fallen Angel",
+    Titan = "Titan",
+    Redmane = "Redmane",
+}
+
+local towerCFrame = CFrame.new(
+    -332.370087, 12.902813, 2897.21313,
+    0.173404396, -5.51758568e-08, -0.984850705,
+    2.5670742e-08, 1, -5.15046992e-08,
+    0.984850705, -1.63507057e-08, 0.173404396
+)
+
+--============================================================
+-- GUI
+--============================================================
+
+local oldGui = playerGui:FindFirstChild("UnifiedVoidHub")
+if oldGui then
+    oldGui:Destroy()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "UnifiedVoidHub"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 100
+gui.Parent = playerGui
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(280, 420)
+frame.Position = UDim2.new(0.5, -140, 0.5, -210)
+frame.BackgroundColor3 = Color3.fromRGB(24, 25, 31)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Parent = gui
+
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 9)
+
+local top = Instance.new("TextLabel")
+top.Size = UDim2.new(1, -40, 0, 32)
+top.Position = UDim2.fromOffset(8, 0)
+top.BackgroundTransparency = 1
+top.Text = "UNIFIED VOID HUB V5"
+top.TextColor3 = Color3.new(1, 1, 1)
+top.Font = Enum.Font.GothamBold
+top.TextSize = 14
+top.Parent = frame
+
+local minimize = Instance.new("TextButton")
+minimize.Size = UDim2.fromOffset(30, 26)
+minimize.Position = UDim2.new(1, -34, 0, 3)
+minimize.Text = "–"
+minimize.Font = Enum.Font.GothamBold
+minimize.TextSize = 20
+minimize.TextColor3 = Color3.new(1, 1, 1)
+minimize.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
+minimize.Parent = frame
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Position = UDim2.fromOffset(7, 35)
+scroll.Size = UDim2.new(1, -14, 1, -42)
+scroll.BackgroundTransparency = 1
+scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 4
+scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.CanvasSize = UDim2.new()
+scroll.Parent = frame
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 5)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = scroll
+
+local function makeLabel(text, height)
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -4, 0, height or 23)
+    label.BackgroundTransparency = 1
+    label.Text = text
+    label.TextColor3 = Color3.fromRGB(230, 230, 235)
+    label.TextSize = 12
+    label.Font = Enum.Font.Gotham
+    label.TextWrapped = true
+    label.Parent = scroll
+    return label
+end
+
+local function makeButton(text, callback, height)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(1, -4, 0, height or 29)
+    button.BackgroundColor3 = Color3.fromRGB(55, 57, 68)
+    button.TextColor3 = Color3.new(1, 1, 1)
+    button.Text = text
+    button.TextSize = 12
+    button.Font = Enum.Font.GothamBold
+    button.BorderSizePixel = 0
+    button.Parent = scroll
+
+    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 5)
+
+    button.Activated:Connect(callback)
+    return button
+end
+
+local function makePair(leftText, rightText, leftCallback, rightCallback)
+    local holder = Instance.new("Frame")
+    holder.Size = UDim2.new(1, -4, 0, 29)
+    holder.BackgroundTransparency = 1
+    holder.Parent = scroll
+
+    local left = Instance.new("TextButton")
+    left.Size = UDim2.new(0.5, -2, 1, 0)
+    left.BackgroundColor3 = Color3.fromRGB(55, 57, 68)
+    left.TextColor3 = Color3.new(1, 1, 1)
+    left.Text = leftText
+    left.TextSize = 11
+    left.Font = Enum.Font.GothamBold
+    left.Parent = holder
+
+    local right = Instance.new("TextButton")
+    right.Size = UDim2.new(0.5, -2, 1, 0)
+    right.Position = UDim2.new(0.5, 2, 0, 0)
+    right.BackgroundColor3 = Color3.fromRGB(55, 57, 68)
+    right.TextColor3 = Color3.new(1, 1, 1)
+    right.Text = rightText
+    right.TextSize = 11
+    right.Font = Enum.Font.GothamBold
+    right.Parent = holder
+
+    left.Activated:Connect(leftCallback)
+    right.Activated:Connect(rightCallback)
+
+    return left, right
+end
+
+local statusLabel = makeLabel("Status: Idle", 30)
+local detailLabel = makeLabel("Details: -", 25)
+
+local function setStatus(message)
+    statusLabel.Text = "Status: " .. tostring(message)
+end
+
+local function setDetail(message)
+    detailLabel.Text = "Details: " .. tostring(message)
+end
+
+-- Mobile-friendly drag
+do
+    local dragging = false
+    local dragStart
+    local startPosition
+
+    top.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStart = input.Position
+            startPosition = frame.Position
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (
+            input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseMovement
+        ) then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(
+                startPosition.X.Scale,
+                startPosition.X.Offset + delta.X,
+                startPosition.Y.Scale,
+                startPosition.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+end
+
+local minimized = false
+minimize.Activated:Connect(function()
+    minimized = not minimized
+    scroll.Visible = not minimized
+    frame.Size = minimized
+        and UDim2.fromOffset(280, 35)
+        or UDim2.fromOffset(280, 420)
+    minimize.Text = minimized and "+" or "–"
+end)
+
+--============================================================
+-- CHARACTER / HELPERS
+--============================================================
+
+local function getCharacter()
+    return player.Character or player.CharacterAdded:Wait()
+end
+
+local function getRoot(character)
+    character = character or player.Character
+    return character and character:FindFirstChild("HumanoidRootPart")
+end
+
+local function teleportToCFrame(cf)
+    local character = getCharacter()
+    local root = character:WaitForChild("HumanoidRootPart", 10)
+    if not root then return false end
+
+    return pcall(function()
+        character:PivotTo(cf)
+    end)
+end
+
+local function teleportToPosition(position)
+    if typeof(position) ~= "Vector3" then return false end
+    return teleportToCFrame(CFrame.new(position + Vector3.new(0, 4, 0)))
+end
+
+local function waitWhileRunning(seconds)
+    local elapsed = 0
+    while running and alive() and elapsed < seconds do
+        task.wait(0.25)
+        elapsed += 0.25
+    end
+    return running and alive()
+end
+
+local function getInventoryCount(itemName)
+    local inventory = player:FindFirstChild("Inventory")
+    if not inventory then return 0 end
+
+    local item = inventory:FindFirstChild(itemName)
+    if not item then return 0 end
+
+    return tonumber(item.Value) or 0
+end
+
+--============================================================
+-- AUTO M1
+--============================================================
+
+local HoldAttack
+
+pcall(function()
+    HoldAttack = require(
+        ReplicatedStorage:WaitForChild("Modules"):WaitForChild("HoldAttack")
+    )
+end)
+
+local function setAutoM1(state)
+    if not HoldAttack then
+        setStatus("HoldAttack module unavailable")
+        return false
+    end
+
+    local ok, err = pcall(function()
+        HoldAttack.setAuto(state)
+    end)
+
+    if not ok then
+        warn("[Unified Hub] Auto M1:", err)
+        return false
+    end
+
+    autoM1 = state
+    settings.autoM1 = state
+    return true
+end
+
+--============================================================
+-- AUTO SKILLS
+--============================================================
+
+local function getSkillButtons()
+    local main = playerGui:FindFirstChild("Main")
+    local skills = main and main:FindFirstChild("Skills")
+    if not skills then return {} end
+
+    local buttons = {}
+
+    for _, obj in ipairs(skills:GetDescendants()) do
+        if obj.Name == "AutoToggle" and obj:IsA("GuiButton") then
+            table.insert(buttons, obj)
+        end
+    end
+
+    return buttons
+end
+
+local function setAutoSkills(state)
+    local buttons = getSkillButtons()
+
+    if #buttons == 0 then
+        setStatus("No skill AutoToggle buttons found")
+        return false
+    end
+
+    local activated = 0
+
+    for _, button in ipairs(buttons) do
+        if type(firesignal) == "function" then
+            local ok = pcall(function()
+                firesignal(button.Activated)
+            end)
+
+            if not ok then
+                ok = pcall(function()
+                    firesignal(button.MouseButton1Click)
+                end)
+            end
+
+            if ok then
+                activated += 1
+            end
+        else
+            local ok = pcall(function()
+                button:Activate()
+            end)
+
+            if ok then
+                activated += 1
+            end
+        end
+    end
+
+    if activated == 0 then return false end
+
+    autoSkills = state
+    settings.autoSkills = state
+    return true
+end
+
+--============================================================
+-- FARM GUI CONTROLS
+--============================================================
+
+makeLabel("FARM MODE", 20)
+
+local modeButton = makeButton("Selected Farm: Dungeon", function()
+    if running then
+        setStatus("Stop the current farm before changing mode")
+        return
+    end
+
+    local modes = {"Dungeon", "Boss Rush", "Bounty"}
+    local index = table.find(modes, selectedMode) or 1
+    selectedMode = modes[index % #modes + 1]
+    modeButton.Text = "Selected Farm: " .. selectedMode
+end)
+
+local floorBox = Instance.new("TextBox")
+floorBox.Size = UDim2.new(1, -4, 0, 28)
+floorBox.BackgroundColor3 = Color3.fromRGB(45, 46, 55)
+floorBox.TextColor3 = Color3.new(1, 1, 1)
+floorBox.Text = "2"
+floorBox.PlaceholderText = "Dungeon target floor"
+floorBox.ClearTextOnFocus = false
+floorBox.Font = Enum.Font.Gotham
+floorBox.TextSize = 12
+floorBox.Parent = scroll
+
+local dungeonCraftButton
+local rushCraftButton
+local m1Button
+local skillsButton
+
+local function refreshFarmButtons()
+    dungeonCraftButton.Text = "Dungeon Craft: " .. (autoDungeonCraft and "ON" or "OFF")
+    rushCraftButton.Text = "Rush Craft: " .. (autoRushCraft and "ON" or "OFF")
+    m1Button.Text = "Auto M1: " .. (autoM1 and "ON" or "OFF")
+    skillsButton.Text = "Auto Skills: " .. (autoSkills and "ON" or "OFF")
+end
+
+dungeonCraftButton = makeButton("Dungeon Craft: ON", function()
+    autoDungeonCraft = not autoDungeonCraft
+    settings.autoDungeonCraft = autoDungeonCraft
+    refreshFarmButtons()
+end)
+
+rushCraftButton = makeButton("Rush Craft: ON", function()
+    autoRushCraft = not autoRushCraft
+    settings.autoRushCraft = autoRushCraft
+    refreshFarmButtons()
+end)
+
+m1Button = makeButton("Auto M1: OFF", function()
+    if setAutoM1(not autoM1) then
+        refreshFarmButtons()
+    end
+end)
+
+skillsButton = makeButton("Auto Skills: OFF", function()
+    if setAutoSkills(not autoSkills) then
+        refreshFarmButtons()
+    end
+end)
+
+--============================================================
+-- SHADOW TP CONTROLS
+--============================================================
+
+makeLabel("SHADOW TP-LOCK", 20)
+
+local shadowModeButton = makeButton("Shadow Mode: World Mobs", function()
+    if shadowRunning then
+        setStatus("Stop Shadow before changing its mode")
+        return
+    end
+
+    local modes = {"World Mobs", "Dungeon", "Boss Rush", "Bounty"}
+    local index = table.find(modes, shadowMode) or 1
+    shadowMode = modes[index % #modes + 1]
+    shadowModeButton.Text = "Shadow Mode: " .. shadowMode
+end)
+
+local shadowToggleButton
+
+local function refreshShadowButton()
+    shadowToggleButton.Text = "Shadow TP-Lock: " .. (shadowEnabled and "ON" or "OFF")
+end
+
+shadowToggleButton = makeButton("Shadow TP-Lock: OFF", function()
+    shadowEnabled = not shadowEnabled
+    refreshShadowButton()
+end)
+
+local distanceLabel
+local rangeLabel
+
+local function refreshShadowNumbers()
+    distanceLabel.Text = "Behind Distance: " .. shadowDistance
+    rangeLabel.Text = "Search Range: " .. searchRange
+end
+
+local leftDistance, rightDistance = makePair(
+    "Distance -",
+    "Distance +",
+    function()
+        shadowDistance = math.max(2, shadowDistance - 1)
+        refreshShadowNumbers()
+    end,
+    function()
+        shadowDistance = math.min(20, shadowDistance + 1)
+        refreshShadowNumbers()
+    end
+)
+
+distanceLabel = makeLabel("Behind Distance: 5", 20)
+
+local leftRange, rightRange = makePair(
+    "Range -",
+    "Range +",
+    function()
+        searchRange = math.max(25, searchRange - 25)
+        refreshShadowNumbers()
+    end,
+    function()
+        searchRange = math.min(500, searchRange + 25)
+        refreshShadowNumbers()
+    end
+)
+
+rangeLabel = makeLabel("Search Range: 150", 20)
+
+--============================================================
+-- VOID HUB CONTROLS
+--============================================================
+
+makeLabel("VOID HUB", 20)
+
+local portalButton = makeButton("Portal Auto TP: ON", function()
+    portalEnabled = not portalEnabled
+    portalButton.Text = "Portal Auto TP: " .. (portalEnabled and "ON" or "OFF")
+end)
+
+local dealerButton = makeButton("Nihil Dealer Sniper: ON", function()
+    dealerEnabled = not dealerEnabled
+    dealerButton.Text = "Nihil Dealer Sniper: " .. (dealerEnabled and "ON" or "OFF")
+end)
+
+local reportButton = makeButton("Hourly Discord Report: ON", function()
+    hourlyReportEnabled = not hourlyReportEnabled
+    reportButton.Text = "Hourly Discord Report: " .. (hourlyReportEnabled and "ON" or "OFF")
+end)
+
+--============================================================
+-- START / STOP
+--============================================================
+
+local startButton = makeButton("START SELECTED FARM", function()
+    if running then
+        setStatus("A farm is already running")
+        return
+    end
+
+    if selectedMode == "Dungeon" then
+        targetFloor = tonumber(floorBox.Text)
+        if not targetFloor or targetFloor < 1 then
+            setStatus("Enter a valid dungeon floor")
+            return
+        end
+    end
+
+    running = true
+    activeMode = selectedMode
+    setStatus(activeMode .. " starting")
+    startButton.Text = "RUNNING..."
+end)
+
+local stopButton = makeButton("STOP FARM", function()
+    running = false
+    shadowRunning = false
+    setStatus("Stopping farm and Shadow TP")
+end)
+
+--============================================================
+-- DUNGEON
+--============================================================
+
+local function getDungeonPosition()
+    local hud = playerGui:FindFirstChild("DungeonHUD")
+    if not hud then return nil, nil end
+
+    for _, obj in ipairs(hud:GetDescendants()) do
+        if obj:IsA("TextLabel") then
+            local t = obj.Text:lower()
+
+            if t:find("you left the dungeon")
+                or t:find("dungeon completed")
+                or t:find("dungeon failed") then
+                return nil, nil
+            end
+        end
+    end
+
+    local panel = hud:FindFirstChild("Panel")
+    if not panel or not panel.Visible then return nil, nil end
+
+    local floor, wave
+
+    for _, obj in ipairs(panel:GetDescendants()) do
+        if obj:IsA("TextLabel") then
+            local f = obj.Text:match("^Floor%s+(%d+)")
+            local w = obj.Text:match("^Wave%s+(%d+)%s*/%s*(%d+)")
+
+            if f then floor = tonumber(f) end
+            if w then wave = tonumber(w) end
+        end
+    end
+
+    return floor, wave
+end
+
+local function dungeonCraftKey()
+    if getInventoryCount("Dungeon Key") > 0 then return true end
+
+    if not autoDungeonCraft then
+        setStatus("No Dungeon Key; Auto Craft is OFF")
+        return false
+    end
+
+    setStatus("Crafting Dungeon Key")
+
+    local ok, err = pcall(function()
+        dungeonRequest:InvokeServer("CraftKey")
+    end)
+
+    if not ok then
+        warn("[Unified Hub] Dungeon craft:", err)
+    end
+
+    task.wait(1)
+    return getInventoryCount("Dungeon Key") > 0
+end
+
+local function leaveDungeon()
+    setStatus("Leaving dungeon")
+
+    local ok, err = pcall(function()
+        dungeonRemote:FireServer("Quit")
+    end)
+
+    if not ok then
+        warn("[Unified Hub] Dungeon quit:", err)
+        return false
+    end
+
+    task.wait(3)
+    return true
+end
+
+local function runDungeon()
+    while running and alive() do
+        local floor, wave = getDungeonPosition()
+
+        if not (floor and wave) then
+            setStatus("Teleporting to Dungeon Tower")
+
+            if not teleportToCFrame(towerCFrame) then
+                if not waitWhileRunning(3) then break end
+                continue
+            end
+
+            if not dungeonCraftKey() then
+                setStatus("Could not obtain Dungeon Key")
+                break
+            end
+
+            if not running then break end
+
+            setStatus("Starting dungeon")
+
+            local ok, err = pcall(function()
+                dungeonRequest:InvokeServer("Start")
+            end)
+
+            if not ok then
+                warn("[Unified Hub] Dungeon start:", err)
+            end
+
+            local detected = false
+
+            for i = 1, 60 do
+                if not running then break end
+                floor, wave = getDungeonPosition()
+
+                if floor and wave then
+                    detected = true
+                    break
+                end
+
+                task.wait(1)
+            end
+
+            if not running then break end
+
+            if not detected then
+                setStatus("Dungeon not detected; retrying")
+                if not waitWhileRunning(3) then break end
+                continue
+            end
+        end
+
+        while running and alive() do
+            floor, wave = getDungeonPosition()
+
+            if not floor or not wave then break end
+
+            setDetail("Floor " .. floor .. " | Wave " .. wave .. "/10")
+
+            if floor > targetFloor then
+                setStatus("Target floor completed; leaving")
+                leaveDungeon()
+                break
+            end
+
+            task.wait(0.5)
+        end
+
+        if running and not waitWhileRunning(3) then break end
+    end
+end
+
+--============================================================
+-- BOSS RUSH
+--============================================================
+
+local function craftRushKey()
+    if getInventoryCount("Rush Key") > 1 then return true end
+
+    if not autoRushCraft then
+        setStatus("Not enough Rush Keys; Auto Craft is OFF")
+        return false
+    end
+
+    setStatus("Crafting Rush Key")
+
+    local ok, err = pcall(function()
+        bossRushRequest:InvokeServer("CraftKey", nil, nil)
+    end)
+
+    if not ok then
+        warn("[Unified Hub] Rush craft:", err)
+        return false
+    end
+
+    task.wait(2)
+    return getInventoryCount("Rush Key") > 1
+end
+
+local function runBossRush()
+    while running and alive() do
+        if not craftRushKey() then
+            setStatus("Unable to obtain enough Rush Keys")
+            break
+        end
+
+        if not running then break end
+
+        setStatus("Starting Hard Boss Rush")
+
+        local ok, result = pcall(function()
+            return bossRushRequest:InvokeServer("Start", "Hard", nil)
+        end)
+
+        if not ok then
+            warn("[Unified Hub] Boss Rush:", result)
+            setStatus("Boss Rush start failed")
+            if not waitWhileRunning(5) then break end
+            continue
+        end
+
+        setStatus("Boss Rush running")
+        setDetail("Waiting for Boss Rush cycle")
+
+        if not waitWhileRunning(330) then break end
+        task.wait(2)
+    end
+end
+
+--============================================================
+-- BOUNTY
+--============================================================
+
+local function getBountyData()
+    local ok, result = pcall(function()
+        return bountyRequest:InvokeServer("Get")
+    end)
+
+    if ok and type(result) == "table" then
+        return result
+    end
+
+    return nil
+end
+
+local function runBounty()
+    currentQuestId = nil
+    currentDestination = nil
+    currentBountyKey = nil
+    currentBountyMobName = nil
+
+    while running and alive() do
+        local data = getBountyData()
+
+        if not data then
+            setStatus("Couldn't retrieve bounty data")
+            if not waitWhileRunning(3) then break end
+            continue
+        end
+
+        local active = data.Active
+
+        if not active then
+            currentQuestId = nil
+            currentDestination = nil
+            currentBountyKey = nil
+            currentBountyMobName = nil
+
+            local cooldown = data.CooldownUntil
+            local serverNow = data.Now
+
+            if type(cooldown) == "number"
+                and type(serverNow) == "number"
+                and cooldown > serverNow then
+                setStatus("Bounty cooldown active")
+                if not waitWhileRunning(3) then break end
+                continue
+            end
+
+            if type(data.Offers) == "table" and #data.Offers > 0 then
+                setStatus("Accepting next bounty")
+
+                local ok, result = pcall(function()
+                    return bountyRequest:InvokeServer("Accept", 1)
+                end)
+
+                if not ok then
+                    warn("[Unified Hub] Bounty accept:", result)
+                end
+
+                if not waitWhileRunning(2) then break end
+            else
+                setStatus("Waiting for bounty offer")
+                if not waitWhileRunning(3) then break end
+            end
+
+            continue
+        end
+
+        local key = active.Key
+        local questId = active.QuestId
+        local progress = active.Progress or 0
+        local goal = active.Goal or 40
+
+        -- Shared bounty state for Shadow TP-Lock.
+        currentBountyKey = key
+        currentBountyMobName = bountyMobNames[key]
+
+        if active.Complete then
+            if not claimAttempted[questId] then
+                claimAttempted[questId] = true
+                setStatus("Bounty complete; claiming reward")
+
+                local ok, result = pcall(function()
+                    return bountyRequest:InvokeServer("Claim", nil)
+                end)
+
+                if not ok then
+                    claimAttempted[questId] = nil
+                    warn("[Unified Hub] Bounty claim:", result)
+                    setStatus("Claim failed; retrying")
+                else
+                    setStatus("Claim requested")
+                end
+            else
+                setStatus("Waiting for bounty claim")
+            end
+
+            if not waitWhileRunning(3) then break end
+            continue
+        end
+
+        if questId ~= currentQuestId then
+            currentQuestId = questId
+            currentDestination = bountyDestinations[key]
+
+            -- Clear old Shadow target when a new bounty starts.
+            shadowTarget = nil
+
+            if currentDestination then
+                setStatus("New bounty: " .. tostring(key))
+                teleportToPosition(currentDestination)
+            else
+                setStatus("Unknown bounty: " .. tostring(key))
+            end
+        end
+
+        if currentDestination then
+            local root = getRoot()
+
+            setDetail(
+                "Bounty " .. tostring(key)
+                .. " | " .. tostring(progress)
+                .. "/" .. tostring(goal)
+            )
+
+            if not root then
+                setStatus("Waiting for respawn")
+            else
+                setStatus("Farming bounty: " .. tostring(key))
+            end
+        end
+
+        if not waitWhileRunning(3) then break end
+    end
+
+    currentQuestId = nil
+    currentDestination = nil
+    currentBountyKey = nil
+    currentBountyMobName = nil
+end
+
+--============================================================
+-- SHADOW TARGET FILTER
+--============================================================
+
+local function isValidMob(model)
+    if not model or not model:IsA("Model") then return false end
+
+    local humanoid = model:FindFirstChildOfClass("Humanoid")
+    local root = model:FindFirstChild("HumanoidRootPart")
+    local stats = model:FindFirstChild("Stats")
+    local drops = model:FindFirstChild("Drops")
+
+    if not humanoid or not root or not stats or not drops then
+        return false
+    end
+
+    if humanoid.Health <= 0 then return false end
+
+    return true
+end
+
+local function getMobFolders()
+    local folders = {}
+
+    local serverFolder = Workspace:FindFirstChild("Mobs")
+    local clientFolder = Workspace:FindFirstChild("ClientMobs")
+
+    if serverFolder then table.insert(folders, serverFolder) end
+    if clientFolder then table.insert(folders, clientFolder) end
+
+    return folders
+end
+
+local function isBountyTarget(model)
+    if shadowMode ~= "Bounty" then return true end
+
+    if activeMode ~= "Bounty" or not running then
+        return false
+    end
+
+    if not currentBountyMobName then
+        return false
+    end
+
+    return model.Name == currentBountyMobName
+end
+
+local function isTargetAllowed(model)
+    if not isValidMob(model) then return false end
+
+    if shadowMode == "Bounty" then
+        return isBountyTarget(model)
+    end
+
+    return true
+end
+
+local function getMobRoot(model)
+    return model and model:FindFirstChild("HumanoidRootPart")
+end
+
+local function targetStillValid(model)
+    if not model or not model.Parent then return false end
+    if not isTargetAllowed(model) then return false end
+
+    local root = getMobRoot(model)
+    local playerRoot = getRoot()
+
+    if not root or not playerRoot then return false end
+
+    if (root.Position - playerRoot.Position).Magnitude > searchRange then
+        return false
+    end
+
+    return true
+end
+
+local function findNearestMob()
+    local playerRoot = getRoot()
+    if not playerRoot then return nil end
+
+    local candidates = {}
+    local serverModels = {}
+
+    for _, folder in ipairs(getMobFolders()) do
+        for _, model in ipairs(folder:GetChildren()) do
+            if isTargetAllowed(model) then
+                if folder.Name == "Mobs" then
+                    serverModels[model.Name] = serverModels[model.Name] or {}
+                    table.insert(serverModels[model.Name], model)
+                end
+
+                table.insert(candidates, {
+                    model = model,
+                    isServer = folder.Name == "Mobs"
+                })
+            end
+        end
+    end
+
+    local nearest
+    local nearestDistance = searchRange
+
+    for _, entry in ipairs(candidates) do
+        local model = entry.model
+        local root = getMobRoot(model)
+
+        if root then
+            local distance = (root.Position - playerRoot.Position).Magnitude
+
+            -- Prefer server-side model over nearby client duplicate.
+            local duplicate = false
+
+            if not entry.isServer then
+                local matching = serverModels[model.Name]
+
+                if matching then
+                    for _, serverModel in ipairs(matching) do
+                        local serverRoot = getMobRoot(serverModel)
+
+                        if serverRoot
+                            and (serverRoot.Position - root.Position).Magnitude <= 6 then
+                            duplicate = true
+                            break
+                        end
+                    end
+                end
+            end
+
+            if not duplicate and distance <= nearestDistance then
+                nearest = model
+                nearestDistance = distance
+            end
+        end
+    end
+
+    return nearest
+end
+
+local function shadowStep()
+    if not shadowEnabled or not alive() then return end
+
+    -- Event modes only run while their corresponding farm is active.
+    if shadowMode == "Dungeon" and (not running or activeMode ~= "Dungeon") then
+        return
+    end
+
+    if shadowMode == "Boss Rush" and (not running or activeMode ~= "Boss Rush") then
+        return
+    end
+
+    if shadowMode == "Bounty" and (not running or activeMode ~= "Bounty") then
+        return
+    end
+
+    -- World Mobs is independently available.
+    if shadowMode == "World Mobs" and running then
+        return
+    end
+
+    if not targetStillValid(shadowTarget) then
+        shadowTarget = nil
+        shadowTarget = findNearestMob()
+    end
+
+    local target = shadowTarget
+    if not target then return end
+
+    local targetRoot = getMobRoot(target)
+    if not targetRoot then
+        shadowTarget = nil
+        return
+    end
+
+    local character = player.Character
+    local playerRoot = getRoot(character)
+    if not character or not playerRoot then return end
+
+    local behindPosition = targetRoot.Position
+        - targetRoot.CFrame.LookVector * shadowDistance
+
+    local destination = CFrame.lookAt(
+        behindPosition,
+        targetRoot.Position
+    )
+
+    pcall(function()
+        character:PivotTo(destination)
+    end)
+end
+
+task.spawn(function()
+    while alive() do
+        if shadowEnabled then
+            shadowStep()
+        else
+            shadowTarget = nil
+        end
+
+        task.wait(0.08)
+    end
+end)
+
+--============================================================
+-- VOID PORTAL AUTO TELEPORT + NOTIFICATIONS
+--============================================================
+
+if voidPortal then
+    voidPortal.OnClientEvent:Connect(function(action, island, duration, bonus, position)
+        if not alive() then return end
+
+        if action == "Opened" then
+            if portalEnabled and typeof(position) == "Vector3" then
+                teleportToPosition(position)
+            end
+
+            local message =
+                "Island: " .. tostring(island)
+                .. "\nDuration: " .. tostring(duration or "6 minutes")
+                .. "\nBonus: " .. tostring(bonus or "Void portal active")
+                .. "\nPosition: " .. tostring(position)
+
+            sendDiscord("VOID PORTAL OPENED", message, 10181046)
+
+        elseif action == "Closed" then
+            sendDiscord(
+                "VOID PORTAL CLOSED",
+                "The Void Portal has closed.",
+                15158332
+            )
+        end
+    end)
+else
+    warn("[Void Hub] VoidPortal remote not found")
+end
+
+--============================================================
+-- NIHIL DEALER SNIPER
+--============================================================
+
+local dealerLastNotified = nil
+
+local function getDealerStock()
+    if not voidDealerRequest then return nil end
+
+    local ok, result = pcall(function()
+        return voidDealerRequest:InvokeServer("Get")
+    end)
+
+    if ok and type(result) == "table" then
+        return result
+    end
+
+    return nil
+end
+
+task.spawn(function()
+    while alive() do
+        if dealerEnabled and voidDealerRequest then
+            local data = getDealerStock()
+
+            if data and type(data.Stock) == "table" then
+                local nihil
+
+                for _, item in ipairs(data.Stock) do
+                    if item.Id == "Nihil" then
+                        nihil = item
+                        break
+                    end
+                end
+
+                if not nihil then
+                    dealerLastNotified = nil
+
+                elseif dealerLastNotified ~= tostring(data.EndsAt) then
+                    dealerLastNotified = tostring(data.EndsAt)
+
+                    if nihil.Bought == false then
+                        local traces = getInventoryCount("Void Trace")
+
+                        if traces >= 45 then
+                            local ok, result = pcall(function()
+                                return voidDealerRequest:InvokeServer("Buy", nihil.Slot)
+                            end)
+
+                            if ok then
+                                sendDiscord(
+                                    "NIHIL PURCHASE REQUESTED",
+                                    "Void Trace count: " .. traces
+                                    .. "\nSlot: " .. tostring(nihil.Slot),
+                                    3066993
+                                )
+                            else
+                                sendDiscord(
+                                    "NIHIL PURCHASE FAILED",
+                                    tostring(result),
+                                    15158332
+                                )
+                            end
+                        else
+                            sendDiscord(
+                                "NIHIL IN STOCK",
+                                "Not enough Void Traces.\nRequired: 45"
+                                .. "\nOwned: " .. traces,
+                                15844367
+                            )
+                        end
+
+                    else
+                        sendDiscord(
+                            "NIHIL ALREADY PURCHASED",
+                            "Nihil is marked as bought for this rotation.",
+                            9807270
+                        )
+                    end
+                end
+
+                local waitTime = 30
+
+                if type(data.EndsAt) == "number"
+                    and type(data.ServerTime) == "number" then
+                    waitTime = math.max(
+                        5,
+                        data.EndsAt - data.ServerTime + 1
+                    )
+                end
+
+                task.wait(waitTime)
+            else
+                task.wait(30)
+            end
+        else
+            task.wait(2)
+        end
+    end
+end)
+
+--============================================================
+-- HOURLY STATS / INVENTORY REPORT
+--============================================================
+
+local function getValueText(obj)
+    if obj:IsA("ValueBase") then
+        return tostring(obj.Value)
+    end
+    return nil
+end
+
+local function collectValues(folder, maxItems)
+    local lines = {}
+    if not folder then return lines end
+
+    for _, obj in ipairs(folder:GetChildren()) do
+        local value = getValueText(obj)
+
+        if value then
+            table.insert(lines, obj.Name .. ": " .. value)
+        end
+
+        if #lines >= maxItems then break end
+    end
+
+    return lines
+end
+
+local function buildHourlyReport()
+    local sections = {}
+
+    local leaderstats = player:FindFirstChild("leaderstats")
+    local stats = collectValues(leaderstats, 20)
+
+    if #stats > 0 then
+        table.insert(sections, "**Player Stats**\n" .. table.concat(stats, "\n"))
+    end
+
+    local inventory = player:FindFirstChild("Inventory")
+    local items = collectValues(inventory, 60)
+
+    if #items > 0 then
+        table.insert(sections, "**Inventory**\n" .. table.concat(items, "\n"))
+    end
+
+    local traces = getInventoryCount("Void Trace")
+    table.insert(sections, "**Void Traces:** " .. traces)
+
+    table.insert(
+        sections,
+        "**Current Farm:** " .. tostring(activeMode or "Idle")
+    )
+
+    if currentBountyKey then
+        table.insert(
+            sections,
+            "**Active Bounty:** " .. tostring(currentBountyKey)
+        )
+    end
+
+    if #sections == 0 then
+        return "No player stats or inventory values were found."
+    end
+
+    return table.concat(sections, "\n\n")
+end
+
+task.spawn(function()
+    while alive() do
+        task.wait(3600)
+
+        if hourlyReportEnabled and alive() then
+            sendDiscord(
+                "HOURLY PLAYER REPORT",
+                buildHourlyReport(),
+                3447003
+            )
+        end
+    end
+end)
+
+--============================================================
+-- RESPAWN RECOVERY
+--============================================================
+
+player.CharacterAdded:Connect(function(character)
+    task.spawn(function()
+        local root = character:WaitForChild("HumanoidRootPart", 15)
+        if not root then return end
+
+        task.wait(1)
+
+        if autoM1 and HoldAttack then
+            pcall(function()
+                HoldAttack.setAuto(true)
+            end)
+        end
+
+        if not running then return end
+
+        if activeMode == "Bounty" and currentDestination then
+            pcall(function()
+                character:PivotTo(
+                    CFrame.new(currentDestination + Vector3.new(0, 4, 0))
+                )
+            end)
+
+            setStatus("Respawned; returning to bounty island")
+
+        elseif activeMode == "Dungeon" then
+            setStatus("Respawn detected; dungeon monitor recovering")
+        end
+    end)
+end)
+
+--============================================================
+-- FARM RUNNER
+--============================================================
+
+task.spawn(function()
+    while alive() do
+        if running then
+            local modeAtStart = activeMode
+
+            if modeAtStart == "Dungeon" then
+                runDungeon()
+            elseif modeAtStart == "Boss Rush" then
+                runBossRush()
+            elseif modeAtStart == "Bounty" then
+                runBounty()
+            end
+
+            running = false
+            activeMode = nil
+            startButton.Text = "START SELECTED FARM"
+            setStatus("Farm stopped")
+        end
+
+        task.wait(0.2)
+    end
+end)
+
+--============================================================
+-- INITIALIZE
+--============================================================
+
+if autoM1 and HoldAttack then
+    pcall(function()
+        HoldAttack.setAuto(true)
+    end)
+end
+
+refreshFarmButtons()
+refreshShadowButton()
+refreshShadowNumbers()
+
+sendDiscord(
+    "UNIFIED VOID HUB ONLINE",
+    "Unified farm and Void Hub have started.",
+    3066993
+)
+
+print("[Unified Void Hub] V5 loaded.")
