@@ -22,7 +22,7 @@ local remotes = ReplicatedStorage:WaitForChild("Events"):WaitForChild("Remotes")
 -- WEBHOOK
 --============================================================
 
-local WEBHOOK = "YOUR_NEW_WEBHOOK_URL"
+local WEBHOOK = "https://discord.com/api/webhooks/1541471024317464648/J_GBJySl1smus3T0xMGijKYT84lcxlugeu2vvKmtlKR7gr5VGNk7E2x-vKZT-b2GUm5l"
 
 local requestFn =
     (syn and syn.request)
